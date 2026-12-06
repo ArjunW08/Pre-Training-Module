@@ -1,0 +1,29 @@
+[project]
+name = "ptm"
+version = "0.1.0"
+description = "Modular library for LLM pre-training and architecture research"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy",
+    "omegaconf",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+hf = ["transformers", "datasets", "tokenizers"]
+logging = ["wandb", "tensorboard"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
