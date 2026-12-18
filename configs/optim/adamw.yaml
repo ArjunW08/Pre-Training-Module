@@ -1,1 +1,6 @@
-# AdamW optimizer settings.
+# AdamW optimizer settings (GPT-3 Small, as in nanoGPT).
+type: adamw
+lr: 6.0e-4
+betas: [0.9, 0.95]
+eps: 1.0e-8
+weight_decay: 0.1

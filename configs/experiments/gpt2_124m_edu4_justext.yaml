@@ -1,0 +1,21 @@
+# GPT-2 124M trained once over all the text justext gave from the same pages
+# (one epoch; the number of steps follows from the data). The four edu4
+# configs differ only in the data.
+defaults:
+  model: gpt2_124m
+  data: edu4_justext
+  optim: adamw
+  schedule: cosine
+  distributed: ddp
+train:
+  max_steps: -1  # one pass over the training shards
+  tokens_per_step: 524288  # 2**19
+  grad_clip: 1.0
+  dtype: auto  # bfloat16 on CUDA
+  compile: true
+  seed: 1337
+  eval_every: 250
+  eval_batches: 20
+  ckpt_every: 500
+  sample_every: 1000
+  out_dir: runs/gpt2_124m_edu4_justext

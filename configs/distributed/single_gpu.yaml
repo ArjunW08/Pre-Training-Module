@@ -1,1 +1,2 @@
-# Single-device training.
+# Single-device training. Nothing to set: run scripts/train.py directly.
+backend: nccl

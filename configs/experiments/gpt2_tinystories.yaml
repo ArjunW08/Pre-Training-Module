@@ -1,1 +1,27 @@
-# Full run config composing model, data, optim, schedule and distributed configs.
+# A tiny GPT-2 (4 layers, d_model 128, context 256) on TinyStories, to check the
+# whole pipeline on a laptop (MPS): the loss should fall smoothly and the
+# samples should become readable.
+defaults:
+  model: gpt2_124m
+  data: tinystories
+  optim: adamw
+  schedule: cosine
+  distributed: single_gpu
+model:
+  n_layers: 4
+  d_model: 128
+  block_size: 256
+  attention: {type: mha, n_heads: 4}
+optim:
+  lr: 1.0e-3
+schedule:
+  warmup_steps: 100
+train:
+  max_steps: 3000
+  tokens_per_step: 8192  # 32 x 256: no accumulation
+  compile: false
+  eval_every: 250
+  eval_batches: 20
+  ckpt_every: 1000
+  sample_every: 500
+  out_dir: runs/gpt2_tinystories

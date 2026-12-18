@@ -1,1 +1,5 @@
-# TinyStories dataset.
+# TinyStories, for checking the pipeline on a laptop:
+#   python scripts/prepare_data.py data/tinystories --hf roneneldan/TinyStories
+#       --max-docs 300000 --val-tokens 1000000
+path: data/tinystories
+micro_batch_size: 32

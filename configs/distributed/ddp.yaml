@@ -1,1 +1,2 @@
-# DDP training.
+# DDP training. Launch with scripts/launch/torchrun.sh; torchrun sets the ranks.
+backend: nccl

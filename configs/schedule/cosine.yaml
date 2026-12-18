@@ -1,1 +1,4 @@
-# Cosine LR schedule with warmup.
+# Cosine LR schedule with linear warmup, decaying to min_lr_ratio * lr.
+type: cosine
+warmup_steps: 715
+min_lr_ratio: 0.1

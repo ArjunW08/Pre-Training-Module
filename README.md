@@ -7,8 +7,53 @@ normalization, MLP/MoE and block layout. A YAML config chooses which components 
 To try a new idea, you write one new component, register it, and change one line in a
 config. You do not change the model or the trainer.
 
-> **Status:** Skeleton only. Every module is a placeholder with a docstring that says
-> what belongs in it. The implementations are in progress.
+> **Status:** GPT-2 124M works end to end (Phases A to E of
+> `GPT2_124M_Implementation_Checklist.pdf`, plus DDP and the Phase F configs). The model
+> matches Hugging Face's GPT-2 logits exactly. Modules outside that path (MoE, RoPE, GQA,
+> FSDP, ...) are still placeholders with a docstring that says what belongs in them.
+
+## GPT-2 124M in four commands
+
+```bash
+pip install -e ".[dev,hf]"
+python -m pytest                                   # 26 tests; the parity test downloads gpt2
+python scripts/prepare_data.py data/tinystories --hf roneneldan/TinyStories \
+    --max-docs 300000 --val-tokens 1000000
+python scripts/train.py configs/experiments/gpt2_tinystories.yaml   # laptop check (MPS)
+```
+
+On CUDA GPUs, prepare the real data and launch with torchrun:
+
+```bash
+python scripts/prepare_data.py data/fineweb_edu --hf HuggingFaceFW/fineweb-edu --hf-config sample-10BT
+bash scripts/launch/torchrun.sh configs/experiments/gpt2_124m_fineweb_edu.yaml
+```
+
+Any setting can be overridden on the command line (`train.max_steps=50`,
+`data.micro_batch_size=16`). A run writes `runs/NAME/config.yaml`, `log.jsonl` (every
+logged value, for plots), `latest.pt` and `summary.json`, and continues from `latest.pt`
+when restarted. `train.max_steps=-1` trains for one pass over the training shards;
+`train.stop_at_step=N` stops early and saves, to split a run into parts.
+
+After training: `scripts/evaluate.py CKPT DATA` gives loss and perplexity on a prepared
+folder, and `scripts/export_hf.py CKPT OUT` writes a Hugging Face GPT-2 for
+lm-evaluation-harness.
+
+### The edu4 runs (Oxtract paper)
+
+`configs/experiments/gpt2_124m_edu4_{justext,resiliparse,trafilatura,oxtract}.yaml` train
+GPT-2 124M once over all the text each extractor gave from the same FineWeb-Edu pages.
+Prepare each from the Oxtract collection shards:
+
+```bash
+for t in justext resiliparse trafilatura oxtract; do
+  python scripts/prepare_data.py data/edu4/$t --val-tokens 10000000 \
+      --jsonl "OXTRACT_PROJECT/pretrain/out/edu4/shards/*/$t.jsonl.zst"
+done
+```
+
+`notebooks/prepare_edu4_colab.ipynb` does the same on Google Colab, from one tar of shards per
+extractor on Google Drive.
 
 ## Design
 
@@ -101,11 +146,11 @@ See `experiments/example_diff_attention/` for the layout.
 
 ## Roadmap
 
-- [ ] **Phase 1, foundation.** Registry, configs, a GPT-2-style model, memmap data,
+- [x] **Phase 1, foundation.** Registry, configs, a GPT-2-style model, memmap data,
       single-device trainer, smoke test.
-- [ ] **Phase 2, modern components.** RoPE, RMSNorm, SwiGLU, GQA, QK-norm, Llama config,
-      Hugging Face parity test.
-- [ ] **Phase 3, scale-out.** DDP and FSDP2, resumable checkpoints, MFU and wandb logging,
-      WSD schedule.
+- [ ] **Phase 2, modern components.** RoPE, RMSNorm, SwiGLU, GQA, QK-norm, Llama config.
+      (Hugging Face parity test: done for GPT-2.)
+- [ ] **Phase 3, scale-out.** FSDP2, MFU and wandb logging, WSD schedule. (DDP and
+      exactly resumable checkpoints: done.)
 - [ ] **Phase 4, advanced.** MoE, MLA, multi-token prediction, Muon optimizer, evaluation
-      harness, Hugging Face export.
+      harness. (Hugging Face export: done for GPT-2.)

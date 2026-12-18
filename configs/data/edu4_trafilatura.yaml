@@ -1,0 +1,6 @@
+# FineWeb-Edu sample-10BT URLs downloaded again and extracted with trafilatura (the
+# Oxtract paper's same-pages experiment). Prepared from the collection shards:
+#   python scripts/prepare_data.py data/edu4/trafilatura --val-tokens 10000000
+#       --jsonl 'OXTRACT_PROJECT/pretrain/out/edu4/shards/*/trafilatura.jsonl.zst'
+path: data/edu4/trafilatura
+micro_batch_size: 32  # 64 fits on an 80 GB GPU; lower it if memory runs out

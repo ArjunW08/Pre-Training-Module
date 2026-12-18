@@ -8,6 +8,8 @@ dependencies = [
     "torch>=2.4",
     "numpy",
     "omegaconf",
+    "tiktoken",
+    "zstandard",
 ]
 
 [project.optional-dependencies]
