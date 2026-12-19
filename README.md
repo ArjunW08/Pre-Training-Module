@@ -52,8 +52,8 @@ for t in justext resiliparse trafilatura oxtract; do
 done
 ```
 
-`notebooks/prepare_edu4_colab.ipynb` does the same on Google Colab, from one tar of shards per
-extractor on Google Drive.
+`notebooks/prepare_edu4_colab.ipynb` does the same on Google Colab: it reads one zstd file per
+extractor from a private Hugging Face dataset and uploads the token shards to another.
 
 ## Design
 
