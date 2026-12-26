@@ -22,10 +22,12 @@ def synthetic_data(path, vocab=128, shard_tokens=(4000, 20000, 20000), seed=0):
     return path
 
 
-def tiny_config(data, out_dir, *overrides):
-    return load_config("configs/experiments/gpt2_tinystories.yaml", [
-        f"data.path={data}", f"train.out_dir={out_dir}", "model.vocab_size=128", "model.block_size=32",
-        "model.d_model=32", "model.n_layers=2", "model.attention.n_heads=2",
-        "data.micro_batch_size=4", "train.tokens_per_step=256", "train.device=cpu",
+TINY = ["model.vocab_size=128", "model.block_size=32", "model.d_model=32", "model.n_layers=2",
+        "model.attention.n_heads=2", "data.micro_batch_size=4", "train.tokens_per_step=256", "train.device=cpu",
         "train.compile=false", "train.eval_every=0", "train.sample_every=0", "train.log_every=1",
-        "schedule.warmup_steps=2", *overrides])
+        "schedule.warmup_steps=2"]
+
+
+def tiny_config(data, out_dir, *overrides):
+    return load_config("configs/experiments/gpt2_tinystories.yaml",
+                       [f"data.path={data}", f"train.out_dir={out_dir}", *TINY, *overrides])

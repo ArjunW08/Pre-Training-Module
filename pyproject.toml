@@ -10,11 +10,12 @@ dependencies = [
     "omegaconf",
     "tiktoken",
     "zstandard",
+    "huggingface_hub>=0.30",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
-hf = ["transformers", "datasets", "tokenizers"]
+hf = ["transformers", "datasets", "tokenizers", "pyarrow"]
 logging = ["wandb", "tensorboard"]
 
 [build-system]

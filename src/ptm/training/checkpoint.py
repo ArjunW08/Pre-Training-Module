@@ -24,12 +24,12 @@ def set_rng_state(state: dict) -> None:
 
 
 def save(path: str | Path, model: nn.Module, optimizer: torch.optim.Optimizer, step: int,
-         config: str, loader: dict) -> None:
-    """Write a checkpoint atomically. step is the next step to run."""
+         config: str, loader: dict, **extra) -> None:
+    """Write a checkpoint atomically. step is the next step to run; extra keys are stored as given."""
     path = Path(path)
     temp = path.with_name(path.name + ".tmp")
     torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "step": step,
-                "config": config, "loader": loader, "rng": rng_state()}, temp)
+                "config": config, "loader": loader, "rng": rng_state(), **extra}, temp)
     temp.replace(path)
 
 

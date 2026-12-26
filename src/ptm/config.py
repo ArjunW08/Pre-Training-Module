@@ -42,7 +42,8 @@ class ModelConfig:
 @dataclass
 class DataConfig:
     path: str = ""  # folder written by scripts/prepare_data.py
-    micro_batch_size: int = 16
+    hub: str = ""  # hf://datasets/OWNER/NAME/FOLDER: downloaded to path when path is not complete
+    micro_batch_size: int = 16  # 0: the largest power of two that fits in GPU memory
     seq_len: int | None = None  # None means model.block_size
 
 
@@ -83,7 +84,9 @@ class TrainConfig:
     eval_batches: int = 20
     ckpt_every: int = 1000
     sample_every: int = 0  # 0: never print samples
-    resume: bool = True  # continue from out_dir/latest.pt when it exists
+    resume: bool = True  # continue from out_dir/latest.pt (or the one on hub) when it exists
+    max_hours: float = 0  # stop and save after this many hours of this process; 0: no limit
+    hub: str = ""  # hf://OWNER/NAME: push checkpoints, logs and the final model there; resume from it
 
 
 @dataclass

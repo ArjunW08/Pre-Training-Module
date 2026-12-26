@@ -49,6 +49,28 @@ def all_reduce_mean(value: torch.Tensor, info: DistInfo) -> torch.Tensor:
     return value
 
 
+def barrier(info: DistInfo) -> None:
+    if info.ddp:
+        dist.barrier()
+
+
+def broadcast_flag(flag: bool, info: DistInfo) -> bool:
+    """Rank 0's value of flag, on every rank."""
+    if not info.ddp:
+        return flag
+    value = torch.tensor(float(flag), device=info.device)
+    dist.broadcast(value, src=0)
+    return bool(value.item())
+
+
+def all_reduce_min(value: int, info: DistInfo) -> int:
+    if not info.ddp:
+        return value
+    tensor = torch.tensor(value, device=info.device)
+    dist.all_reduce(tensor, op=dist.ReduceOp.MIN)
+    return int(tensor.item())
+
+
 def cleanup(info: DistInfo) -> None:
     if info.ddp:
         dist.destroy_process_group()

@@ -1,6 +1,0 @@
-# FineWeb-Edu sample-10BT URLs downloaded again and extracted with justext (the
-# Oxtract paper's same-pages experiment). Prepared from the collection shards:
-#   python scripts/prepare_data.py data/edu4/justext --val-tokens 10000000
-#       --jsonl 'OXTRACT_PROJECT/pretrain/out/edu4/shards/*/justext.jsonl.zst'
-path: data/edu4/justext
-micro_batch_size: 32  # 64 fits on an 80 GB GPU; lower it if memory runs out

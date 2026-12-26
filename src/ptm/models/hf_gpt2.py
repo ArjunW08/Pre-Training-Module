@@ -61,3 +61,32 @@ def to_hf(our_state: dict[str, Tensor]) -> dict[str, Tensor]:
             target = f"transformer.h.{layer}.{reverse[part]}.{param}"
             hf[target] = value.t() if target.endswith(TRANSPOSED) else value
     return {k: v.contiguous() for k, v in hf.items()}
+
+
+GPT2_SHAPE = {"block": "pre_norm", "attention": "mha", "positional": "learned", "norm": "layernorm",
+              "mlp": "gelu_mlp"}
+
+
+def save_pretrained(our_state: dict[str, Tensor], model_cfg: dict, out: str) -> None:
+    """Write our GPT-2 as a Hugging Face GPT2LMHeadModel folder, with the gpt2 tokenizer.
+
+    model_cfg is the model section of the config, as a dict. Only GPT-2-shaped models
+    convert: mha attention, learned positions, layernorm, gelu_mlp and tied embeddings.
+    """
+    from transformers import GPT2Config, GPT2LMHeadModel, GPT2TokenizerFast
+
+    m = model_cfg
+    shape = {k: m[k] if k == "block" else m[k]["type"] for k in GPT2_SHAPE}
+    if shape != GPT2_SHAPE or not m["tie_embeddings"] or not m["bias"]:
+        raise ValueError(f"not a GPT-2-shaped model: {shape}")
+    config = GPT2Config(vocab_size=HF_VOCAB, n_positions=m["block_size"], n_embd=m["d_model"],
+                        n_layer=m["n_layers"], n_head=m["attention"]["n_heads"],
+                        layer_norm_epsilon=m["norm"].get("eps", 1e-5), activation_function="gelu_new",
+                        resid_pdrop=0.0, embd_pdrop=0.0, attn_pdrop=0.0)
+    model = GPT2LMHeadModel(config)
+    state = to_hf({k: v.detach().cpu() for k, v in our_state.items()})
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if unexpected or any(".attn.bias" not in k and ".attn.masked_bias" not in k for k in missing):
+        raise ValueError(f"weights did not match: missing {missing}, unexpected {unexpected}")
+    model.save_pretrained(out)
+    GPT2TokenizerFast.from_pretrained("gpt2").save_pretrained(out)

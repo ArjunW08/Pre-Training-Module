@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from ptm.data.datasets.memmap_dataset import MemmapDataset, load_splits
+from ptm.data.datasets.memmap_dataset import MemmapDataset, is_complete, load_splits, load_val
 from ptm.data.loader import ShardLoader
 from ptm.data.preprocess import write_shards
 from ptm.data.tokenizers.tiktoken_wrapper import TiktokenTokenizer
@@ -68,3 +68,30 @@ def test_loader_resumes_from_state(tmp_path):
 def test_loader_rejects_tiny_shards(tmp_path):
     with pytest.raises(ValueError, match="shorter than one round"):
         ShardLoader(MemmapDataset(shards(tmp_path, [10]), seq_len=8), batch_size=2)
+
+
+def test_write_shards_is_all_or_nothing(tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="not enough"):
+        write_shards(["tiny"] * 3, out, val_tokens=1000, processes=1)
+    assert not out.exists() and not (tmp_path / "out.partial").exists()
+
+    (tmp_path / "out.partial").mkdir()  # left by an interrupted run
+    (tmp_path / "out.partial" / "junk").write_text("x")
+    write_shards(["Story. " * 50] * 20, out, shard_tokens=200, val_tokens=100, processes=1)
+    assert not (tmp_path / "out.partial").exists() and (out / "meta.json").exists()
+    with pytest.raises(FileExistsError):
+        write_shards(["Story. " * 50] * 20, out, shard_tokens=200, val_tokens=100, processes=1)
+
+
+def test_verify_detects_incomplete_folders(tmp_path):
+    write_shards(["Story. " * 50] * 20, tmp_path / "d", shard_tokens=200, val_tokens=100, processes=1)
+    assert is_complete(tmp_path / "d")
+    last = max((tmp_path / "d").glob("shard_*.bin"))
+    last.write_bytes(last.read_bytes()[:-2])
+    assert not is_complete(tmp_path / "d") and is_complete(tmp_path / "d", "val")
+    with pytest.raises(ValueError, match="incomplete"):
+        load_splits(tmp_path / "d", seq_len=8)
+    val, _ = load_val(tmp_path / "d", seq_len=8)
+    assert len(val.shards) == 1
+    assert not is_complete(tmp_path / "missing")

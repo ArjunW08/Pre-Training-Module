@@ -7,53 +7,65 @@ normalization, MLP/MoE and block layout. A YAML config chooses which components 
 To try a new idea, you write one new component, register it, and change one line in a
 config. You do not change the model or the trainer.
 
-> **Status:** GPT-2 124M works end to end (Phases A to E of
-> `GPT2_124M_Implementation_Checklist.pdf`, plus DDP and the Phase F configs). The model
-> matches Hugging Face's GPT-2 logits exactly. Modules outside that path (MoE, RoPE, GQA,
-> FSDP, ...) are still placeholders with a docstring that says what belongs in them.
+> **Status:** GPT-2 124M works end to end (Phases A to F of
+> `GPT2_124M_Implementation_Checklist.pdf`). The model matches Hugging Face's GPT-2 logits
+> exactly, and the data and training scripts run on preemptible machines such as Colab
+> (Hub-backed data and checkpoints, exact resume). Modules outside that path (MoE, RoPE,
+> GQA, FSDP, ...) are still placeholders with a docstring that says what belongs in them.
 
 ## GPT-2 124M in four commands
 
 ```bash
 pip install -e ".[dev,hf]"
-python -m pytest                                   # 26 tests; the parity test downloads gpt2
+python -m pytest                                   # 49 tests; the parity test downloads gpt2
 python scripts/prepare_data.py data/tinystories --hf roneneldan/TinyStories \
     --max-docs 300000 --val-tokens 1000000
 python scripts/train.py configs/experiments/gpt2_tinystories.yaml   # laptop check (MPS)
-```
-
-On CUDA GPUs, prepare the real data and launch with torchrun:
-
-```bash
-python scripts/prepare_data.py data/fineweb_edu --hf HuggingFaceFW/fineweb-edu --hf-config sample-10BT
-bash scripts/launch/torchrun.sh configs/experiments/gpt2_124m_fineweb_edu.yaml
 ```
 
 Any setting can be overridden on the command line (`train.max_steps=50`,
 `data.micro_batch_size=16`). A run writes `runs/NAME/config.yaml`, `log.jsonl` (every
 logged value, for plots), `latest.pt` and `summary.json`, and continues from `latest.pt`
 when restarted. `train.max_steps=-1` trains for one pass over the training shards;
-`train.stop_at_step=N` stops early and saves, to split a run into parts.
+`train.stop_at_step=N` or `train.max_hours=H` stops early and saves, to split a run into parts.
 
-After training: `scripts/evaluate.py CKPT DATA` gives loss and perplexity on a prepared
-folder, and `scripts/export_hf.py CKPT OUT` writes a Hugging Face GPT-2 for
-lm-evaluation-harness.
+## From raw text to one model per dataset
 
-### The edu4 runs (Oxtract paper)
+The usual job: a few raw-text datasets (local files, or files in a Hugging Face dataset
+repo), one GPT-2 124M per dataset. Two steps, each safe to rerun after any interruption:
 
-`configs/experiments/gpt2_124m_edu4_{justext,resiliparse,trafilatura,oxtract}.yaml` train
-GPT-2 124M once over all the text each extractor gave from the same FineWeb-Edu pages.
-Prepare each from the Oxtract collection shards:
+1. **Tokenize** each dataset and push the shards to a dataset repo, one folder per dataset
+   (`notebooks/colab_prepare.ipynb` on a Colab CPU runtime does this for a list of datasets):
 
-```bash
-for t in justext resiliparse trafilatura oxtract; do
-  python scripts/prepare_data.py data/edu4/$t --val-tokens 10000000 \
-      --jsonl "OXTRACT_PROJECT/pretrain/out/edu4/shards/*/$t.jsonl.zst"
-done
-```
+   ```bash
+   python scripts/prepare_data.py data/tok/justext \
+       --files hf://datasets/OWNER/TEXT_REPO/justext.jsonl.zst \
+       --push-to hf://datasets/OWNER/TOKENS_REPO/justext --val-tokens 10000000
+   ```
 
-`notebooks/prepare_edu4_colab.ipynb` does the same on Google Colab: it reads one zstd file per
-extractor from a private Hugging Face dataset and uploads the token shards to another.
+   `--files` takes local globs or `hf://` files, folders or globs of `.jsonl`, `.parquet` or
+   `.txt`, optionally `.zst`/`.gz`. Unusable records are skipped and counted (more than 1%
+   fails the run). A dataset already on the Hub is skipped.
+
+2. **Train** one model per dataset (`notebooks/colab_train.ipynb` on a Colab GPU runtime):
+
+   ```bash
+   python scripts/train_many.py configs/experiments/gpt2_124m_pretrain.yaml \
+       --tokens hf://datasets/OWNER/TOKENS_REPO --results 'hf://OWNER/gpt2-124m-{name}' \
+       --runs justext resiliparse trafilatura oxtract [--session-hours 8] [train.max_steps=2000]
+   ```
+
+   Add `--plan --units-per-hour U --budget-units B` first: it measures this GPU's speed and
+   prints the hours and compute units each run needs. Each run downloads its shards
+   (`data.hub`), picks the largest micro-batch that fits (`data.micro_batch_size=0`), pushes a
+   checkpoint every 250 steps to its own private model repo (`train.hub`) and, when finished,
+   a Hugging Face `GPT2LMHeadModel` under `hf/`. Rerunning skips finished runs and resumes the
+   interrupted one from its pushed checkpoint, on any machine. `--nproc N` uses torchrun.
+
+After training, `scripts/evaluate.py CKPT DATA` gives loss and perplexity; both may be
+`hf://` (a run repo and a token folder). The notebook's last cell evaluates every model on
+every dataset's validation shard, the comparison that is fair across datasets.
+`scripts/export_hf.py CKPT OUT` writes a Hugging Face GPT-2 for lm-evaluation-harness.
 
 ## Design
 
@@ -114,12 +126,13 @@ src/ptm/                 The library
   eval/                  Perplexity, lm-evaluation-harness adapter
   logging/               wandb, TensorBoard, console
   metrics/               Throughput/MFU, FLOPs, gradient and activation statistics
+  hub.py                 Hugging Face Hub I/O: text, token shards, run checkpoints
   utils/                 Seeding, dtype helpers, profiling
 
 experiments/             One folder per research idea (component + config + notes)
-scripts/                 train, prepare_data, evaluate, export_hf, launch/ (torchrun, SLURM)
+scripts/                 train, train_many, prepare_data, evaluate, export_hf, launch/ (torchrun, SLURM)
 tests/                   Component tests, HF parity, checkpoint resume, smoke training
-notebooks/               Run analysis
+notebooks/               Colab: prepare token shards, train one model per dataset
 ```
 
 ## Setup

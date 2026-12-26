@@ -1,0 +1,30 @@
+# GPT-2 124M pre-trained on one prepared dataset, given on the command line:
+#
+#   python scripts/train.py configs/experiments/gpt2_124m_pretrain.yaml \
+#       data.path=data/NAME train.out_dir=runs/NAME \
+#       [data.hub=hf://datasets/OWNER/TOKENS/NAME] [train.hub=hf://OWNER/RUN_REPO]
+#
+# data.hub downloads the token shards when data.path is not complete; train.hub
+# pushes every checkpoint there and resumes from it on a fresh machine. By
+# default the run makes one pass over the training shards (train.max_steps=-1);
+# set train.max_steps for a fixed token budget instead. notebooks/colab_train.ipynb
+# runs this config once per dataset.
+defaults:
+  model: gpt2_124m
+  optim: adamw
+  schedule: cosine
+  distributed: ddp  # one GPU without torchrun; several with scripts/launch/torchrun.sh
+data:
+  micro_batch_size: 0  # 0: the largest power of two that fits in GPU memory
+train:
+  max_steps: -1  # one pass over the training shards
+  tokens_per_step: 524288  # 2**19
+  grad_clip: 1.0
+  dtype: auto  # bfloat16 on GPUs that support it
+  compile: true
+  seed: 1337
+  eval_every: 250
+  eval_batches: 20
+  ckpt_every: 250  # roughly 10-15 minutes on one A100; each checkpoint is pushed to train.hub
+  sample_every: 1000
+  out_dir: runs/gpt2_124m

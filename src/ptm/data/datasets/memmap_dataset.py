@@ -35,10 +35,48 @@ class MemmapDataset:
         raise IndexError("window index out of range")
 
 
+def verify_dataset(path: str | Path, split: str = "all") -> dict:
+    """meta.json of a shard folder, after checking that each shard file holds its tokens.
+
+    split "val" checks only the validation shards. Raises FileNotFoundError or ValueError,
+    naming the file, when the folder is incomplete (for example an interrupted copy).
+    """
+    path = Path(path)
+    if not (path / "meta.json").exists():
+        raise FileNotFoundError(f"{path / 'meta.json'} does not exist; prepare the data with "
+                                f"scripts/prepare_data.py (or set data.hub to download it)")
+    meta = json.loads((path / "meta.json").read_text())
+    shards = meta["shards"] if split == "all" else meta["shards"][:meta["val_shards"]]
+    for s in shards:
+        file = path / s["file"]
+        size = file.stat().st_size if file.exists() else None
+        if size != 2 * s["tokens"]:
+            raise ValueError(f"{file} has {size} bytes, expected {2 * s['tokens']:,} "
+                             f"({s['tokens']:,} uint16 tokens); the folder is incomplete")
+    return meta
+
+
+def is_complete(path: str | Path, split: str = "all") -> bool:
+    try:
+        verify_dataset(path, split)
+    except (OSError, ValueError, KeyError):
+        return False
+    return True
+
+
 def load_splits(path: str | Path, seq_len: int) -> tuple[MemmapDataset, MemmapDataset, dict]:
     """The training and validation datasets of a folder written by preprocess.write_shards."""
     path = Path(path)
-    meta = json.loads((path / "meta.json").read_text())
+    meta = verify_dataset(path)
     files = [path / s["file"] for s in meta["shards"]]
     n = meta["val_shards"]
+    if len(files) <= n:
+        raise ValueError(f"{path} has no training shards, only {n} validation shard(s)")
     return MemmapDataset(files[n:], seq_len), MemmapDataset(files[:n], seq_len), meta
+
+
+def load_val(path: str | Path, seq_len: int) -> tuple[MemmapDataset, dict]:
+    """Only the validation dataset (the training shards need not be present)."""
+    path = Path(path)
+    meta = verify_dataset(path, "val")
+    return MemmapDataset([path / s["file"] for s in meta["shards"][:meta["val_shards"]]], seq_len), meta
