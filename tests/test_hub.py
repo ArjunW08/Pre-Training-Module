@@ -107,3 +107,15 @@ def test_run_finished(fake):
     assert not hub.run_finished("hf://me/run")
     (repo / "summary.json").write_text(json.dumps({"finished": True}))
     assert hub.run_finished("hf://me/run")
+
+
+def test_check_write_access(fake):
+    assert hub.check_write_access("hf://datasets/me/tokens", "hf://lab/run-a", "hf://Me/run") == "me"
+    with pytest.raises(PermissionError, match="cannot write to repos of 'someone'"):
+        hub.check_write_access("hf://me/run", "hf://someone/run")
+    fake.user["auth"]["accessToken"]["role"] = "read"
+    with pytest.raises(PermissionError, match="read-only"):
+        hub.check_write_access("hf://me/run")
+    fake.user = None
+    with pytest.raises(PermissionError, match="no usable Hugging Face token"):
+        hub.check_write_access("hf://me/run")

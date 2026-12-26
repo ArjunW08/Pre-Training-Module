@@ -60,3 +60,50 @@ def test_too_many_unusable_records_fail_before_pushing(fake, tmp_path, monkeypat
 def test_local_glob_without_matches(tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="no files match"):
         prepare(monkeypatch, tmp_path / "out", "--files", str(tmp_path / "*.jsonl"))
+
+
+class PrepareInProcess:
+    """Runs the prepare_data.py command of scripts/prepare_many.py in this process, so it sees the fake Hub."""
+
+    def __init__(self, cmd, **kwargs):
+        self.cmd = cmd
+
+    def wait(self, timeout=None):
+        old = sys.argv
+        sys.argv = self.cmd[1:]
+        try:
+            runpy.run_path(self.cmd[1], run_name="__main__")
+        except SystemExit as error:
+            return error.code if isinstance(error.code, int) else 1
+        except Exception:  # noqa: BLE001  (a real child process would exit with code 1)
+            return 1
+        finally:
+            sys.argv = old
+        return 0
+
+
+def test_prepare_many(fake, tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    text_repo(fake, [f"Document {i}. " * 30 for i in range(40)])
+    monkeypatch.setattr(subprocess, "Popen", PrepareInProcess)
+    monkeypatch.setattr(sys, "argv", ["prepare_many.py", "--tokens", "hf://datasets/me/tokens",
+                                      "--text", "a=hf://datasets/me/text/a.jsonl.zst",
+                                      "--text", "missing=hf://datasets/me/text/nothing.jsonl.zst",
+                                      "--data-dir", str(tmp_path / "data"), "--val-tokens", "500",
+                                      "--processes", "1"])
+    with pytest.raises(SystemExit, match="some datasets failed"):
+        runpy.run_path("scripts/prepare_many.py", run_name="__main__")
+    out = capsys.readouterr().out
+    assert "a              on the Hub" in out and "missing        FAILED" in out
+    assert (fake.root / "dataset" / "me" / "tokens" / "a" / "meta.json").exists()
+    assert (tmp_path / "data" / "a" / "meta.json").exists()  # kept for train_many --data-dir
+
+
+def test_no_token_fails_before_tokenizing(fake, tmp_path, monkeypatch):
+    text_repo(fake, ["Document. " * 30] * 5)
+    fake.user = None
+    with pytest.raises(SystemExit, match="no usable Hugging Face token"):
+        prepare(monkeypatch, tmp_path / "out", "--files", "hf://datasets/me/text/a.jsonl.zst",
+                "--push-to", "hf://datasets/me/tokens/a")
+    assert not (tmp_path / "out").exists()

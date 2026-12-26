@@ -86,3 +86,50 @@ def test_non_finite_loss_stops_the_run(tmp_path):
     data = synthetic_data(tmp_path / "data")
     with pytest.raises(FloatingPointError, match="loss is"):
         run(tiny_config(data, tmp_path / "run", "train.max_steps=30", "optim.lr=1e30", "train.grad_clip=1e30"))
+
+
+def test_a_newer_hub_checkpoint_beats_an_older_local_one(fake, tmp_path):
+    """A persistent disk (a Lightning Studio) keeps an old checkpoint while the run went on elsewhere."""
+    import json
+
+    data = synthetic_data(tmp_path / "data")
+    straight = losses(run(tiny_config(data, tmp_path / "straight", "train.max_steps=9")))
+    remote = ["train.hub=hf://me/run", "train.max_steps=9", "train.ckpt_every=2"]
+    studio, colab = tmp_path / "studio", tmp_path / "colab"
+    first = losses(run(tiny_config(data, studio, *remote, "train.stop_at_step=3")))
+    assert json.loads((studio / "latest.json").read_text()) == {"step": 3}
+    second = losses(run(tiny_config(data, colab, *remote, "train.stop_at_step=6")))  # elsewhere, from the Hub
+    third = losses(run(tiny_config(data, studio, *remote)))  # back on the studio: must start at step 6
+    assert first + second + third == pytest.approx(straight, rel=1e-6)
+    assert hub.run_finished("hf://me/run")
+
+
+def test_sigint_stops_after_the_step_then_saves_and_pushes(fake, tmp_path, monkeypatch):
+    import json
+    import os
+    import signal
+
+    from ptm.training.trainer import Trainer
+
+    data = synthetic_data(tmp_path / "data")
+    straight = losses(run(tiny_config(data, tmp_path / "straight", "train.max_steps=8")))
+    remote = ["train.hub=hf://me/run", "train.max_steps=8", "train.ckpt_every=100"]
+    step_once = Trainer.train_step
+
+    def interrupted(self, step):
+        if step == 2:
+            os.kill(os.getpid(), signal.SIGINT)  # Ctrl-C, or `run.sh stop`, during step 2
+        return step_once(self, step)
+
+    monkeypatch.setattr(Trainer, "train_step", interrupted)
+    before = signal.getsignal(signal.SIGINT)
+    first = losses(run(tiny_config(data, tmp_path / "m1", *remote)))
+    assert len(first) == 3  # step 2 finished, then it stopped
+    pushed = fake.root / "model" / "me" / "run"
+    assert json.loads((pushed / "latest.json").read_text()) == {"step": 3}
+    assert not json.loads((pushed / "summary.json").read_text())["finished"]
+    assert signal.getsignal(signal.SIGINT) is before  # handlers restored
+
+    monkeypatch.setattr(Trainer, "train_step", step_once)
+    second = losses(run(tiny_config(data, tmp_path / "m2", *remote)))  # another machine, from the Hub
+    assert first + second == pytest.approx(straight, rel=1e-6)

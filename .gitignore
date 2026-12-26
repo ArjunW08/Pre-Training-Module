@@ -11,3 +11,4 @@ __pycache__/
 /runs/
 .ipynb_checkpoints/
 .DS_Store
+/logs/

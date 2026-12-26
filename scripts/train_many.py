@@ -11,6 +11,10 @@ already has one. After a disconnect, run the same command again: finished runs a
 skipped and the interrupted one resumes. Each dataset's token shards are deleted
 locally once its run has finished (--keep-data keeps them).
 
+Stopping it (Ctrl-C, or `kill -INT PID`) lets the current run save and push first.
+It runs anywhere: a Colab notebook (notebooks/colab_train.ipynb), a Lightning AI
+Studio or any Linux GPU machine (scripts/lightning/run.sh), one after the other.
+
 key=value overrides apply to every run. Keep them the same until a run finishes:
 resuming with another max_steps or schedule changes its learning-rate curve.
 
@@ -23,49 +27,23 @@ import argparse
 import json
 import re
 import shutil
-import signal
 import statistics
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 from ptm import hub
 from ptm.config import load_config
+from ptm.utils.process import run_child
 
 TRAIN = str(Path(__file__).with_name("train.py"))
 
 
-def _die_with_parent() -> None:
-    """In the child: get SIGTERM when this process dies, even by SIGKILL (Linux only)."""
-    import ctypes
-
-    try:
-        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
-    except (OSError, AttributeError):  # a safety net only; never block training over it
-        pass
-
-
 def train(experiment: str, overrides: list[str], nproc: int) -> int:
-    """Run scripts/train.py in a child process; returns its exit code.
-
-    The child never outlives this process, so a killed notebook cell cannot leave a
-    training process holding the GPU.
-    """
+    """Run scripts/train.py in a child process (see run_child); returns its exit code."""
     launcher = ([sys.executable] if nproc == 1 else
                 ["torchrun", "--standalone", f"--nproc_per_node={nproc}"])
-    proc = subprocess.Popen([*launcher, TRAIN, experiment, *overrides],
-                            preexec_fn=_die_with_parent if sys.platform == "linux" else None)  # noqa: PLW1509  (no threads here)
-    try:
-        return proc.wait()
-    except KeyboardInterrupt:  # stop the child too, so it does not keep the GPU
-        proc.send_signal(signal.SIGINT)
-        try:
-            proc.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        raise
+    return run_child([*launcher, TRAIN, experiment, *overrides])
 
 
 def run_overrides(args, name: str, out_dir: Path) -> list[str]:
@@ -153,6 +131,11 @@ def main():
     if args.plan:
         plan(args, overrides)
         return
+    try:
+        user = hub.check_write_access(args.tokens, *(args.results.format(name=n) for n in args.runs))
+    except PermissionError as error:
+        sys.exit(str(error))
+    print(f"Hugging Face: writing as {user}")
 
     start, status = time.monotonic(), {}
     for name in args.runs:
@@ -168,8 +151,11 @@ def main():
                 break
             extra.append(f"train.max_hours={left:.3f}")
         print(f"\n===== {name}: training, pushing to {repo} =====", flush=True)
-        code = train(args.experiment, [*run_overrides(args, name, Path(args.runs_dir) / name), f"train.hub={repo}",
-                                       *overrides, *extra], args.nproc)
+        try:
+            code = train(args.experiment, [*run_overrides(args, name, Path(args.runs_dir) / name),
+                                           f"train.hub={repo}", *overrides, *extra], args.nproc)
+        except KeyboardInterrupt:
+            sys.exit(f"\n{name}: stopped by you. Run the same command again to continue from the last push.")
         if code:
             sys.exit(f"{name}: training failed with exit code {code}. Fix the cause and run the same command "
                      f"again; it resumes from the last checkpoint pushed to {repo}.")

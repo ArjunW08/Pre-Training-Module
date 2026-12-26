@@ -18,6 +18,7 @@ class FakeHub:
         self.commits: list[str] = []
         self.squashes = 0
         self.fail_uploads = 0  # the next n uploads raise a network error
+        self.user = {"name": "me", "orgs": [{"name": "lab"}], "auth": {"accessToken": {"role": "write"}}}
 
     def _dir(self, repo_id: str, repo_type: str | None) -> Path:
         return self.root / (repo_type or "model") / repo_id
@@ -27,6 +28,11 @@ class FakeHub:
         if not path.exists():
             raise HubError(404, f"repository {repo_id} not found")
         return path
+
+    def whoami(self):
+        if self.user is None:
+            raise HubError(401, "invalid token")
+        return self.user
 
     def repo_exists(self, repo_id, repo_type=None):
         return self._dir(repo_id, repo_type).exists()

@@ -9,15 +9,15 @@ config. You do not change the model or the trainer.
 
 > **Status:** GPT-2 124M works end to end (Phases A to F of
 > `GPT2_124M_Implementation_Checklist.pdf`). The model matches Hugging Face's GPT-2 logits
-> exactly, and the data and training scripts run on preemptible machines such as Colab
-> (Hub-backed data and checkpoints, exact resume). Modules outside that path (MoE, RoPE,
+> exactly, and the data and training scripts run on preemptible or switching machines such
+> as Colab and Lightning AI Studios (Hub-backed data and checkpoints, exact resume). Modules outside that path (MoE, RoPE,
 > GQA, FSDP, ...) are still placeholders with a docstring that says what belongs in them.
 
 ## GPT-2 124M in four commands
 
 ```bash
 pip install -e ".[dev,hf]"
-python -m pytest                                   # 49 tests; the parity test downloads gpt2
+python -m pytest                                   # 57 tests; the parity test downloads gpt2
 python scripts/prepare_data.py data/tinystories --hf roneneldan/TinyStories \
     --max-docs 300000 --val-tokens 1000000
 python scripts/train.py configs/experiments/gpt2_tinystories.yaml   # laptop check (MPS)
@@ -35,7 +35,8 @@ The usual job: a few raw-text datasets (local files, or files in a Hugging Face 
 repo), one GPT-2 124M per dataset. Two steps, each safe to rerun after any interruption:
 
 1. **Tokenize** each dataset and push the shards to a dataset repo, one folder per dataset
-   (`notebooks/colab_prepare.ipynb` on a Colab CPU runtime does this for a list of datasets):
+   (`scripts/prepare_many.py` does this for a list of datasets, and so does
+   `notebooks/colab_prepare.ipynb` on a Colab CPU runtime):
 
    ```bash
    python scripts/prepare_data.py data/tok/justext \
@@ -61,11 +62,40 @@ repo), one GPT-2 124M per dataset. Two steps, each safe to rerun after any inter
    checkpoint every 250 steps to its own private model repo (`train.hub`) and, when finished,
    a Hugging Face `GPT2LMHeadModel` under `hf/`. Rerunning skips finished runs and resumes the
    interrupted one from its pushed checkpoint, on any machine. `--nproc N` uses torchrun.
+   Ctrl-C (or SIGTERM) stops after the current step, saves and pushes. A local checkpoint
+   is used unless the Hub's is newer, so a machine with a persistent disk can rejoin a run
+   that went on elsewhere. Both scripts check the Hugging Face token can write before
+   starting.
 
 After training, `scripts/evaluate.py CKPT DATA` gives loss and perplexity; both may be
-`hf://` (a run repo and a token folder). The notebook's last cell evaluates every model on
-every dataset's validation shard, the comparison that is fair across datasets.
+`hf://` (a run repo and a token folder). `scripts/compare_runs.py` prints every run's
+progress, plots the loss curves and, with `--cross-eval`, evaluates every model on every
+dataset's validation shard, the comparison that is fair across datasets.
 `scripts/export_hf.py CKPT OUT` writes a Hugging Face GPT-2 for lm-evaluation-harness.
+
+### On a Lightning AI Studio (or any Linux machine)
+
+`scripts/lightning/run.sh` runs these steps from a terminal, in the background (closing
+the browser does not stop them), with the settings of `scripts/lightning/edu4.env`. The
+Studio's disk persists across restarts and machine switches, so the code, the shards and
+the checkpoints stay; every step can simply be started again.
+
+1. Once, on the Studio's CPU machine, in its terminal (in `/teamspace/studios/this_studio`):
+
+   ```bash
+   git clone https://github.com/ArjunW08/Pre-Training-Module.git && cd Pre-Training-Module
+   git checkout COMMIT                     # pin the code version until every run has finished
+   export HF_TOKEN=hf_...                  # or `hf auth login`, or a Lightning secret named HF_TOKEN
+   bash scripts/lightning/run.sh setup     # installs, then checks the token, CPUs, disk
+   ```
+
+2. Tokenize on the CPU machine: `bash scripts/lightning/run.sh prepare`. The shards stay on
+   the disk for training and go to the Hub too.
+3. Switch the Studio to a GPU (L4, A100 or H100; a T4 has no bfloat16), then
+   `bash scripts/lightning/run.sh check`, `plan` (speed and hours per run) and `train`.
+4. `status` shows progress, `logs` follows the log, `stop` stops cleanly (saving and
+   pushing first), `results` saves loss curves to `logs/curves.png`, and `crosseval`
+   compares the finished models.
 
 ## Design
 
@@ -130,7 +160,8 @@ src/ptm/                 The library
   utils/                 Seeding, dtype helpers, profiling
 
 experiments/             One folder per research idea (component + config + notes)
-scripts/                 train, train_many, prepare_data, evaluate, export_hf, launch/ (torchrun, SLURM)
+scripts/                 train, train_many, prepare_data, prepare_many, evaluate, compare_runs, export_hf,
+                         launch/ (torchrun, SLURM), lightning/ (terminal runner for Lightning AI Studios)
 tests/                   Component tests, HF parity, checkpoint resume, smoke training
 notebooks/               Colab: prepare token shards, train one model per dataset
 ```

@@ -3,8 +3,9 @@
 run() is built to survive preemptible machines such as Colab: it downloads the
 data (data.hub), resumes from the local or pushed checkpoint (train.hub), picks
 a micro-batch that fits the GPU it lands on, stops cleanly after
-train.max_hours, stops on a non-finite loss instead of burning compute, and
-pushes every checkpoint, the log and the finished model to the Hub.
+train.max_hours or on SIGINT/SIGTERM (saving and pushing first), stops on a
+non-finite loss instead of burning compute, and pushes every checkpoint, the
+log and the finished model to the Hub.
 """
 
 import copy
@@ -12,6 +13,8 @@ import gc
 import importlib
 import json
 import math
+import signal
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -40,14 +43,49 @@ from ptm.utils.dtype import autocast, resolve
 from ptm.utils.seed import seed_everything
 
 
+class StopSignals:
+    """While training, SIGINT and SIGTERM ask for a stop after the current step.
+
+    The run then saves and pushes like at the end of train.max_hours, so stopping a job
+    (Ctrl-C, `kill`, a machine shutting down) loses no steps. A second SIGINT stops at
+    once; repeated SIGTERMs (a parent dying sends one too) are ignored. Before training
+    starts (downloads, compilation) there is nothing to save, and both stop at once.
+    """
+
+    def __init__(self):
+        self.received: str | None = None
+        self.training = False
+        self._old = {}
+
+    def __enter__(self):
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                self._old[sig] = signal.signal(sig, self._handle)
+        return self
+
+    def __exit__(self, *exc):
+        for sig, handler in self._old.items():
+            signal.signal(sig, handler)
+
+    def _handle(self, sig, frame):
+        name = signal.Signals(sig).name
+        if not self.training or (self.received and sig == signal.SIGINT):
+            raise KeyboardInterrupt(name)
+        if not self.received:
+            self.received = name
+            print(f"\n{name}: stopping after this step, then saving and pushing "
+                  f"(another Ctrl-C stops at once and loses the steps since the last checkpoint)", flush=True)
+
+
 class Trainer:
     def __init__(self, cfg: ExperimentConfig, model: nn.Module, optimizer: torch.optim.Optimizer,
                  schedule, train_loader: ShardLoader, val_loader: ShardLoader,
                  info: setup.DistInfo, logger: ConsoleLogger, tokenizer: TiktokenTokenizer | None = None,
-                 on_save: Callable[[int], None] | None = None):
+                 on_save: Callable[[int], None] | None = None, signals: StopSignals | None = None):
         self.cfg, self.t, self.info, self.logger, self.tokenizer = cfg, cfg.train, info, logger, tokenizer
         self.raw, self.optimizer, self.schedule = model, optimizer, schedule
         self.train_loader, self.val_loader, self.on_save = train_loader, val_loader, on_save
+        self.signals = signals
         self.model = torch.compile(model) if self.t.compile else model
         if info.ddp:
             self.model = ddp.wrap(self.model, info.local_rank)
@@ -95,10 +133,18 @@ class Trainer:
             if self.on_save:
                 self.on_save(step)
 
-    def out_of_time(self) -> bool:
-        if self.deadline is None:
-            return False
-        return setup.broadcast_flag(time.monotonic() > self.deadline, self.info)
+    def stop_reason(self) -> str | None:
+        """Why to stop after this step (rank 0 decides for every rank), or None."""
+        if self.signals is None and self.deadline is None:
+            return None
+        reason = None
+        if self.signals and self.signals.received:
+            reason = f"{self.signals.received} received"
+        elif self.deadline is not None and time.monotonic() > self.deadline:
+            reason = f"train.max_hours ({self.t.max_hours}) reached"
+        if not setup.broadcast_flag(reason is not None, self.info):
+            return None
+        return reason or "rank 0 is stopping"
 
     def fit(self, start_step: int, max_steps: int) -> tuple[int, float | None]:
         """Train from start_step; returns the step reached and the last validation loss."""
@@ -124,8 +170,9 @@ class Trainer:
                                 eta_h=round((max_steps - step - 1) * tokens_per_step / max(rate, 1) / 3600, 2))
             if t.ckpt_every and (step + 1) % t.ckpt_every == 0:
                 self.save(step + 1)
-            if self.out_of_time():
-                self.logger.text(f"train.max_hours ({t.max_hours}) reached; stopping at step {step + 1}")
+            reason = self.stop_reason()
+            if reason:
+                self.logger.text(f"{reason}; stopping at step {step + 1}")
                 end = step + 1
                 break
         if end > start_step:
@@ -202,7 +249,8 @@ def run(cfg: ExperimentConfig) -> list[dict]:
     logger = ConsoleLogger(out, enabled=info.is_main)
     sync = hub.RunSync(cfg.train.hub, out) if cfg.train.hub and info.is_main else None
     try:
-        return _run(cfg, info, out, logger, sync)
+        with StopSignals() as signals:
+            return _run(cfg, info, out, logger, sync, signals)
     finally:
         if sync:
             sync.wait()
@@ -210,7 +258,7 @@ def run(cfg: ExperimentConfig) -> list[dict]:
 
 
 def _run(cfg: ExperimentConfig, info: setup.DistInfo, out: Path, logger: ConsoleLogger,
-         sync: hub.RunSync | None) -> list[dict]:
+         sync: hub.RunSync | None, signals: StopSignals) -> list[dict]:
     if info.local_rank == 0 and cfg.data.hub:
         hub.fetch_dataset(cfg.data.hub, cfg.data.path)
     if sync and cfg.train.resume and sync.pull():
@@ -265,8 +313,10 @@ def _run(cfg: ExperimentConfig, info: setup.DistInfo, out: Path, logger: Console
         return logger.history
 
     on_save = (lambda step: sync.push(f"step {step}/{max_steps}")) if sync else None
-    trainer = Trainer(cfg, model, optimizer, schedule, train_loader, val_loader, info, logger, tokenizer, on_save)
+    trainer = Trainer(cfg, model, optimizer, schedule, train_loader, val_loader, info, logger, tokenizer, on_save,
+                      signals)
     started = time.monotonic()
+    signals.training = True
     end, val = trainer.fit(start, max_steps)
     if info.is_main:
         _finish(cfg, out, sync, model, logger, {

@@ -25,8 +25,8 @@ from typing import TypeVar
 from ptm.data.datasets.memmap_dataset import is_complete, verify_dataset
 
 T = TypeVar("T")
-RUN_FILES = ("latest.pt", "log.jsonl", "config.yaml", "summary.json")
-PULL_FILES = ("latest.pt", "log.jsonl", "summary.json")
+RUN_FILES = ("latest.pt", "latest.json", "log.jsonl", "config.yaml", "summary.json")
+PULL_FILES = ("latest.pt", "latest.json", "log.jsonl", "summary.json")
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,31 @@ def client():
     from huggingface_hub import HfApi
 
     return HfApi()
+
+
+def check_write_access(*uris: str, api=None) -> str:
+    """Fail early, before hours of work, when the token cannot create repos under the owners of uris.
+
+    Returns the token's user name. Checks that a token is set, that it is not read-only, and
+    that each owner is the user or one of their organizations.
+    """
+    api = api or client()
+    try:
+        info = retry(lambda: api.whoami(), "checking the Hugging Face token")
+    except Exception as error:
+        raise PermissionError("no usable Hugging Face token: set HF_TOKEN to a token with write access "
+                              f"or run `hf auth login` ({type(error).__name__}: {error})") from error
+    name = info.get("name", "?")
+    role = info.get("auth", {}).get("accessToken", {}).get("role")
+    if role == "read":
+        raise PermissionError(f"the Hugging Face token of {name} is read-only; create one with write access")
+    owners = {name.lower(), *(org.get("name", "").lower() for org in info.get("orgs", []))}
+    for uri in uris:
+        owner = parse(uri).repo_id.split("/")[0]
+        if owner.lower() not in owners:
+            raise PermissionError(f"{uri}: the Hugging Face token belongs to {name}, who cannot write to "
+                                  f"repos of {owner!r}; fix the owner in the URI or use another token")
+    return name
 
 
 def _permanent(error: Exception) -> bool:
@@ -207,14 +232,22 @@ def run_finished(uri: str, api=None) -> bool:
     return bool(summary and summary.get("finished"))
 
 
+def _step(path: Path) -> int | None:
+    try:
+        return int(json.loads(path.read_text())["step"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 class RunSync:
     """Mirror a run folder to a model repo, so a run survives the machine it runs on.
 
-    pull() fetches the checkpoint and log into an empty run folder (a fresh Colab VM), so
-    the trainer resumes. push() uploads the run files in a background thread, so training
-    does not wait; it stages hard links first, because checkpoint.save replaces latest.pt
-    by rename and the staged link keeps the old file intact while it uploads. After each
-    upload the repo history is squashed, so old checkpoints do not fill the storage quota.
+    pull() fetches the checkpoint and log into an empty run folder (a fresh Colab VM), or
+    over an older local copy, so the trainer resumes from the latest step. push() uploads
+    the run files in a background thread, so training does not wait; it stages hard links
+    first, because checkpoint.save replaces latest.pt by rename and the staged link keeps the
+    old file intact while it uploads. After each upload the repo history is squashed, so old
+    checkpoints do not fill the storage quota.
     """
 
     def __init__(self, uri: str, out_dir: str | Path, api=None):
@@ -222,15 +255,26 @@ class RunSync:
         self.staging, self.thread, self.error = self.out / ".hub_staging", None, None
 
     def pull(self) -> bool:
-        """Download the run files when out_dir has no checkpoint; returns whether it resumed from the Hub."""
-        if (self.out / "latest.pt").exists():
-            return False
-        hp = self.hub
+        """Download the run files unless out_dir has a checkpoint at least as new; returns whether it did.
+
+        A machine with a persistent disk (a Lightning Studio, a workstation) keeps its own
+        latest.pt. That copy is used unless the Hub holds a later step, which happens when
+        the run continued on another machine in between; resuming from the older local copy
+        would then push it over the newer one.
+        """
+        hp, local = self.hub, self.out / "latest.pt"
         if not retry(lambda: self.api.repo_exists(hp.repo_id, repo_type=hp.repo_type), f"checking {hp}"):
             return False
         files = set(retry(lambda: self.api.list_repo_files(hp.repo_id, repo_type=hp.repo_type), f"listing {hp}"))
         if hp.file("latest.pt") not in files:
             return False
+        if local.exists():
+            remote_step = (read_json(str(hp), "latest.json", self.api) or {}).get("step")
+            local_step = _step(self.out / "latest.json")
+            if remote_step is None or local_step is None or remote_step <= local_step:
+                return False
+            print(f"{hp} is at step {remote_step}, ahead of the local checkpoint (step {local_step}); "
+                  f"downloading it", flush=True)
         download = self.out / ".hub_download"
         self.out.mkdir(parents=True, exist_ok=True)
         for name in PULL_FILES:
@@ -238,6 +282,8 @@ class RunSync:
                 path = retry(lambda n=name: self.api.hf_hub_download(hp.repo_id, hp.file(n), repo_type=hp.repo_type,
                                                                      local_dir=download), f"downloading {name}")
                 os.replace(path, self.out / name)
+            elif name != "latest.pt":
+                (self.out / name).unlink(missing_ok=True)  # stale: from an older local session
         shutil.rmtree(download, ignore_errors=True)
         return True
 

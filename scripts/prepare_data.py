@@ -90,7 +90,10 @@ def main():
     out = Path(args.out)
 
     if args.push_to:
-        hub.parse(args.push_to)  # fail early on a malformed URI
+        try:
+            hub.check_write_access(args.push_to)  # before hours of tokenizing, not after
+        except PermissionError as error:
+            sys.exit(str(error))
         if not args.overwrite and hub.file_exists(args.push_to, "meta.json"):
             print(f"{args.push_to} is already on the Hub; nothing to do (--overwrite redoes it)")
             return
